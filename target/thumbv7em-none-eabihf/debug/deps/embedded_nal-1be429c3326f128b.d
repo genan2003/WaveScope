@@ -1,0 +1,10 @@
+E:\MicroprocessorsArchitectureProject\target\thumbv7em-none-eabihf\debug\deps\libembedded_nal-1be429c3326f128b.rmeta: C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\dns.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\mod.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\share.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\tcp.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\udp.rs
+
+E:\MicroprocessorsArchitectureProject\target\thumbv7em-none-eabihf\debug\deps\embedded_nal-1be429c3326f128b.d: C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\dns.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\mod.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\share.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\tcp.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\udp.rs
+
+C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\lib.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\dns.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\mod.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\share.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\tcp.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-0.8.0\src\stack\udp.rs:
