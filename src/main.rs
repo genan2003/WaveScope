@@ -5,7 +5,7 @@ use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, SampleTime};
 use embassy_stm32::dma::NoDma;
-use embassy_stm32::gpio::{Input, Level, Pull}; // Keep Level if used elsewhere
+use embassy_stm32::gpio::{Input, Level, Pull};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::usart::{Config as UsartConfig, InterruptHandler, Uart};
 use embassy_stm32::{Config, bind_interrupts, peripherals};
