@@ -1,0 +1,11 @@
+E:\embassy-main\embassy-stm32\target\thumbv7em-none-eabi\debug\deps\libbitflags-e604c04f6a4b1080.rmeta: C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src/lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\iter.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\parser.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\traits.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\public.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\internal.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\external.rs
+
+E:\embassy-main\embassy-stm32\target\thumbv7em-none-eabi\debug\deps\bitflags-e604c04f6a4b1080.d: C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src/lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\iter.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\parser.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\traits.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\public.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\internal.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\external.rs
+
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src/lib.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\iter.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\parser.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\traits.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\public.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\internal.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\bitflags-2.9.0\src\external.rs:

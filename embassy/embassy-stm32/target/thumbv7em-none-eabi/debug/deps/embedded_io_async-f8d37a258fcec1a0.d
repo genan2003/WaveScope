@@ -1,0 +1,9 @@
+E:\embassy-main\embassy-stm32\target\thumbv7em-none-eabi\debug\deps\libembedded_io_async-f8d37a258fcec1a0.rmeta: C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\mod.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\slice_mut.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\slice_ref.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\../README.md
+
+E:\embassy-main\embassy-stm32\target\thumbv7em-none-eabi\debug\deps\embedded_io_async-f8d37a258fcec1a0.d: C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\mod.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\slice_mut.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\slice_ref.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\../README.md
+
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\lib.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\mod.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\slice_mut.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\impls\slice_ref.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-io-async-0.6.1\src\../README.md:

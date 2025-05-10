@@ -1,0 +1,10 @@
+E:\embassy-main\embassy-stm32\target\thumbv7em-none-eabi\debug\deps\libembedded_hal_async-4068e4fc6a434e7c.rmeta: C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\delay.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\digital.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\i2c.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\spi.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\../README.md
+
+E:\embassy-main\embassy-stm32\target\thumbv7em-none-eabi\debug\deps\embedded_hal_async-4068e4fc6a434e7c.d: C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\delay.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\digital.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\i2c.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\spi.rs C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\../README.md
+
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\lib.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\delay.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\digital.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\i2c.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\spi.rs:
+C:\Users\User\.cargo\registry\src\index.crates.io-6f17d22bba15001f\embedded-hal-async-1.0.0\src\../README.md:
