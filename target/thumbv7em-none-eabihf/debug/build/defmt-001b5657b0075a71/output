@@ -1,3 +1,0 @@
-cargo:rustc-link-search=E:\MicroprocessorsArchitectureProject\target\thumbv7em-none-eabihf\debug\build\defmt-001b5657b0075a71\out
-cargo:rustc-check-cfg=cfg(c_variadic)
-cargo:rustc-check-cfg=cfg(no_cas)

@@ -1,9 +1,0 @@
-E:\MicroprocessorsArchitectureProject\target\thumbv7em-none-eabihf\debug\deps\libembedded_nal_async-9c135d46c9473a5f.rmeta: C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\dns.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\mod.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\tcp.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\udp.rs
-
-E:\MicroprocessorsArchitectureProject\target\thumbv7em-none-eabihf\debug\deps\embedded_nal_async-9c135d46c9473a5f.d: C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\lib.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\dns.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\mod.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\tcp.rs C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\udp.rs
-
-C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\lib.rs:
-C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\dns.rs:
-C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\mod.rs:
-C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\tcp.rs:
-C:\Users\User\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\embedded-nal-async-0.7.1\src\stack\udp.rs:
