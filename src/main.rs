@@ -248,8 +248,7 @@ async fn main(_spawner: Spawner) {
         info!(
             " LPF Speech/Noise Cutoffs: {=f32}/{=f32} Hz",
             LPF_CUTOFF_SPEECH_HZ, LPF_CUTOFF_NOISE_HZ
-        ); // Typo in original: was HPF_CUTOFF_SPEECH_HZ, LPF_CUTOFF_NOISE_HZ
-    // Corrected to: LPF_CUTOFF_SPEECH_HZ, LPF_CUTOFF_NOISE_HZ
+        );
     } else {
         info!(
             " Static HPF/LPF Cutoffs: {=f32}/{=f32} Hz",
