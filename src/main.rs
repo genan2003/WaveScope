@@ -1,14 +1,19 @@
 #![no_std]
 #![no_main]
 
-use defmt::{debug, info, warn};
+use defmt::{debug, error, info, warn};
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, SampleTime};
-use embassy_stm32::dma::NoDma;
 use embassy_stm32::gpio::{Input, Pull};
+use embassy_stm32::peripherals::USB_OTG_FS;
 use embassy_stm32::time::Hertz;
-use embassy_stm32::usart::{Config as UsartConfig, InterruptHandler, Uart};
-use embassy_stm32::{Config, bind_interrupts, peripherals};
+use embassy_stm32::usb::{Driver as Stm32UsbDriver, InterruptHandler as UsbInterruptHandler};
+use embassy_stm32::{Config, bind_interrupts};
+
+use embassy_usb::driver::Endpoint as UsbEndpointTrait;
+use embassy_usb::driver::EndpointIn;
+use embassy_usb::{Builder as UsbBuilder, Config as UsbDeviceConfig};
+use static_cell::StaticCell;
 
 use {defmt_rtt as _, panic_probe as _};
 
@@ -17,12 +22,12 @@ use embassy_time::{Delay, Duration, Instant, Timer};
 use libm::{cosf, fabsf, sinf};
 
 // --- Configuration Constants ---
-const OUTPUT_SAMPLES_PER_CHUNK: usize = 64;
+const OUTPUT_SAMPLES_PER_CHUNK: usize = 32;
 const RECORD_DURATION_SECS: u64 = 10;
 const PRE_ROLL_SAMPLES: usize = 2048;
 
 // --- Filter Configuration ---
-const SAMPLE_RATE_HZ: f32 = 21560.0;
+const SAMPLE_RATE_HZ: f32 = 16579.0; //before was 32730.0
 const HPF_Q: f32 = 0.707;
 const LPF_Q: f32 = 0.707;
 
@@ -73,6 +78,8 @@ const SCALING_FACTOR: f32 = 0.6;
 const I16_MAX_F32: f32 = 32767.0;
 const I16_MIN_F32: f32 = -32768.0;
 const RAW_ADC_DC_OFFSET: i16 = 2048;
+
+const DEBUG_DELAY_MS_AFTER_CHUNK: u64 = 0;
 
 // --- Biquad Filter Definitions ---
 const PI: f32 = 3.141592653589793;
@@ -134,7 +141,7 @@ struct BiquadFilter {
     w2: f32,
 }
 impl BiquadFilter {
-    fn new(coeffs: &BiquadCoeffs) -> Self {
+    fn new(coeffs: BiquadCoeffs) -> Self {
         Self {
             b0: coeffs.b0,
             b1: coeffs.b1,
@@ -155,7 +162,12 @@ impl BiquadFilter {
     }
 }
 
-bind_interrupts!(struct Irqs { USART3 => InterruptHandler<peripherals::USART3>; });
+// Changed to USB interrupt
+bind_interrupts!(struct Irqs {
+    OTG_FS => UsbInterruptHandler<USB_OTG_FS>;
+});
+
+const DEVICE_INTERFACE_GUIDS: &[&str] = &["{AFB9A6FB-30BA-44BC-9232-806CFC8753CC}"]; // Keep your GUID
 
 #[derive(Clone, Copy, PartialEq, Debug, defmt::Format)]
 enum ButtonChoice {
@@ -171,21 +183,19 @@ async fn wait_for_either_button_press(
     loop {
         let process_high = process_button.is_high();
         let raw_high = raw_button.is_high();
-
         if counter % 200 == 0 {
             debug!(
-                "Button states: Process (PC13) is_high = {}, Raw (PB0) is_high = {}",
+                "Button states: Process (PC13) is_high = {}, Raw (PC0) is_high = {}",
                 process_high, raw_high
             );
         }
         counter = counter.wrapping_add(1);
-
         if process_high {
             debug!("Process Button (PC13) pressed!");
             return ButtonChoice::Process;
         }
         if raw_high {
-            debug!("Raw Button (PB0) pressed!");
+            debug!("Raw Button (PC0) pressed!");
             return ButtonChoice::Raw;
         }
         Timer::after_millis(5).await;
@@ -199,6 +209,15 @@ async fn wait_for_button_release(button: &Input<'_>) {
         }
         Timer::after_millis(5).await;
     }
+}
+
+#[embassy_executor::task]
+async fn usb_task_runner(
+    mut usb: embassy_usb::UsbDevice<'static, Stm32UsbDriver<'static, USB_OTG_FS>>,
+) {
+    info!("USB task started");
+    usb.run().await;
+    info!("USB task ended");
 }
 
 static mut INNOVATION_VARIANCE_ESTIMATE: f32 = INITIAL_INNOVATION_VARIANCE;
@@ -223,11 +242,18 @@ static mut TARGET_LPF_COEFFS: BiquadCoeffs = BiquadCoeffs {
 };
 
 #[embassy_executor::main]
-async fn main(_spawner: Spawner) {
+async fn main(spawner: Spawner) {
+    // Added spawner
     info!(
-        "Starting Dual-Mode Audio Recorder. Assumed Sample Rate: {=f32} Hz",
+        "Starting Dual-Mode USB Audio Recorder. Assumed Sample Rate: {=f32} Hz",
         SAMPLE_RATE_HZ
     );
+    if DEBUG_DELAY_MS_AFTER_CHUNK > 0 {
+        warn!(
+            "DEBUG MODE: Artificial delay of {=u64}ms inserted after each USB chunk sent!",
+            DEBUG_DELAY_MS_AFTER_CHUNK
+        );
+    }
 
     let mut sys_config = Config::default();
     {
@@ -248,9 +274,74 @@ async fn main(_spawner: Spawner) {
         sys_config.rcc.ahb_pre = AHBPrescaler::DIV1;
         sys_config.rcc.apb1_pre = APBPrescaler::DIV4;
         sys_config.rcc.apb2_pre = APBPrescaler::DIV2;
+        sys_config.rcc.mux.clk48sel = mux::Clk48sel::PLL1_Q;
     }
     let p = embassy_stm32::init(sys_config);
-    info!("Clocks configured");
+    info!("Clocks configured for USB");
+
+    // USB Setup
+    static EP_OUT_BUFFER: StaticCell<[u8; 256]> = StaticCell::new();
+    static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
+    static BOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
+    static MSOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
+    static CONTROL_BUF: StaticCell<[u8; 128]> = StaticCell::new();
+
+    let ep_out_buffer_val = EP_OUT_BUFFER.init([0u8; 256]);
+    let mut usb_stm_config = embassy_stm32::usb::Config::default();
+    usb_stm_config.vbus_detection = false;
+
+    let driver = Stm32UsbDriver::new_fs(
+        p.USB_OTG_FS,
+        Irqs,
+        p.PA12,
+        p.PA11,
+        ep_out_buffer_val,
+        usb_stm_config,
+    );
+    let mut usb_device_config = UsbDeviceConfig::new(0xc0de, 0xcafe);
+    usb_device_config.manufacturer = Some("EmbassyAudioRecorder");
+    usb_device_config.product = Some("STM32F7 USB Mic Streamer");
+    usb_device_config.serial_number = Some("E767ZI-001");
+    usb_device_config.max_power = 100;
+    usb_device_config.max_packet_size_0 = 64;
+
+    let config_descriptor_val = CONFIG_DESCRIPTOR.init([0; 256]);
+    let bos_descriptor_val = BOS_DESCRIPTOR.init([0; 256]);
+    let msos_descriptor_val = MSOS_DESCRIPTOR.init([0; 256]);
+    let control_buf_val = CONTROL_BUF.init([0; 128]);
+
+    let mut builder = UsbBuilder::new(
+        driver,
+        usb_device_config,
+        config_descriptor_val,
+        bos_descriptor_val,
+        msos_descriptor_val,
+        control_buf_val,
+    );
+
+    builder.msos_descriptor(embassy_usb::msos::windows_version::WIN8_1, 0);
+    builder.msos_feature(embassy_usb::msos::CompatibleIdFeatureDescriptor::new(
+        "WINUSB", "",
+    ));
+    builder.msos_feature(embassy_usb::msos::RegistryPropertyFeatureDescriptor::new(
+        "DeviceInterfaceGUIDs",
+        embassy_usb::msos::PropertyData::RegMultiSz(DEVICE_INTERFACE_GUIDS),
+    ));
+
+    let audio_stream_string_idx = builder.string();
+
+    let mut func = builder.function(0xFF, 0x00, 0x00);
+    let mut iface = func.interface();
+    let mut alt_setting = iface.alt_setting(0xFF, 0x00, 0x00, Some(audio_stream_string_idx));
+    let mut audio_ep_in = alt_setting.endpoint_bulk_in(64);
+    drop(func);
+
+    let usb_device = builder.build();
+    spawner
+        .spawn(usb_task_runner(usb_device))
+        .expect("Failed to spawn USB task");
+    info!("USB stack initialized. Waiting for host connection (approx 1.5s)...");
+    Timer::after_millis(1500).await;
 
     let hpf_coeffs_speech = calculate_hpf_coeffs(SAMPLE_RATE_HZ, HPF_CUTOFF_SPEECH_HZ, HPF_Q);
     let hpf_coeffs_noise = calculate_hpf_coeffs(SAMPLE_RATE_HZ, HPF_CUTOFF_NOISE_HZ, HPF_Q);
@@ -279,37 +370,36 @@ async fn main(_spawner: Spawner) {
 
     let mut delay = Delay;
     let mut adc = Adc::new(p.ADC1, &mut delay);
-    adc.set_sample_time(SampleTime::CYCLES15);
+    adc.set_sample_time(SampleTime::CYCLES480);
     let mut mic_pin = p.PA3;
 
     let button_process = Input::new(p.PC13, Pull::Down);
-    let button_raw = Input::new(p.PB0, Pull::Down);
-
-    let mut usart_config = UsartConfig::default();
-    usart_config.baudrate = 2_000_000;
-    let mut uart = Uart::new(p.USART3, p.PD9, p.PD8, Irqs, NoDma, NoDma, usart_config).unwrap();
-    info!("Peripherals Initialized. Process Button: PC13, Raw Button: PB0 (VERIFY PB0!)");
+    let button_raw = Input::new(p.PC0, Pull::Down);
+    info!("Peripherals Initialized. Process Button: PC13, Raw Button: PC0");
 
     let mut output_buffer = [0i16; OUTPUT_SAMPLES_PER_CHUNK];
 
     let mut dc_estimate_lpf_state: f32 = 0.0;
-    let initial_hpf_coeffs_for_init = if VAD_ENABLED && ADAPTIVE_HPF_ENABLED {
+    let initial_hpf_coeffs_val = if VAD_ENABLED && ADAPTIVE_HPF_ENABLED {
         hpf_coeffs_noise
     } else {
         hpf_coeffs_static
     };
-    let initial_lpf_coeffs_for_init = if VAD_ENABLED && ADAPTIVE_LPF_ENABLED {
+    let initial_lpf_coeffs_val = if VAD_ENABLED && ADAPTIVE_LPF_ENABLED {
         lpf_coeffs_noise
     } else {
         lpf_coeffs_static
     };
-    let mut hpf_filter = BiquadFilter::new(&initial_hpf_coeffs_for_init);
-    let mut lpf_filter = BiquadFilter::new(&initial_lpf_coeffs_for_init);
+    let mut hpf_filter = BiquadFilter::new(initial_hpf_coeffs_val);
+    let mut lpf_filter = BiquadFilter::new(initial_lpf_coeffs_val);
     let mut kalman_x_hat: f32 = 0.0;
     let mut kalman_p: f32 = 1.0;
 
     loop {
-        info!("Waiting for PROCESS button (PC13) or RAW button (PB0)...");
+        info!("Waiting for PROCESS button (PC13) or RAW button (PC0)...");
+        audio_ep_in.wait_enabled().await;
+        info!("USB Host is ready.");
+
         let button_choice = wait_for_either_button_press(&button_process, &button_raw).await;
 
         let (pressed_button_ref, is_raw_mode): (&Input<'_>, bool) = match button_choice {
@@ -329,10 +419,12 @@ async fn main(_spawner: Spawner) {
         let initial_sample_u16 = adc.read(&mut mic_pin);
 
         if !is_raw_mode {
+            // PROCESSED PATH
             info!("PROCESS button confirmed. Starting processed recording pre-roll...");
             dc_estimate_lpf_state = initial_sample_u16 as f32;
 
             unsafe {
+                // Resetting VAD and filter states
                 INNOVATION_VARIANCE_ESTIMATE = INITIAL_INNOVATION_VARIANCE;
                 VAD_IS_SPEECH = false;
                 PREVIOUS_VAD_IS_SPEECH = false;
@@ -356,10 +448,8 @@ async fn main(_spawner: Spawner) {
                     TARGET_HPF_COEFFS = hpf_coeffs_static;
                     TARGET_LPF_COEFFS = lpf_coeffs_static;
                 }
-                let current_target_hpf = TARGET_HPF_COEFFS;
-                hpf_filter = BiquadFilter::new(&current_target_hpf);
-                let current_target_lpf = TARGET_LPF_COEFFS;
-                lpf_filter = BiquadFilter::new(&current_target_lpf);
+                hpf_filter = BiquadFilter::new(TARGET_HPF_COEFFS);
+                lpf_filter = BiquadFilter::new(TARGET_LPF_COEFFS);
             }
 
             let centered_init = initial_sample_u16 as f32 - dc_estimate_lpf_state;
@@ -374,6 +464,7 @@ async fn main(_spawner: Spawner) {
             );
             let pre_roll_start_time = Instant::now();
             for i in 0..PRE_ROLL_SAMPLES {
+                // Full pre-roll DSP logic
                 let x_n = adc.read(&mut mic_pin) as f32;
                 dc_estimate_lpf_state = DC_ESTIMATE_LPF_ALPHA * x_n
                     + (1.0 - DC_ESTIMATE_LPF_ALPHA) * dc_estimate_lpf_state;
@@ -381,6 +472,7 @@ async fn main(_spawner: Spawner) {
 
                 if VAD_ENABLED {
                     unsafe {
+                        /* VAD Logic as in your original */
                         let current_abs_energy = fabsf(centered_f32);
                         VAD_CURRENT_ENERGY = (1.0 - VAD_ENERGY_ALPHA) * VAD_CURRENT_ENERGY
                             + VAD_ENERGY_ALPHA * current_abs_energy;
@@ -442,58 +534,58 @@ async fn main(_spawner: Spawner) {
                         PREVIOUS_VAD_IS_SPEECH = VAD_IS_SPEECH;
                     }
                 }
-
                 unsafe {
                     if ADAPTIVE_HPF_ENABLED && VAD_ENABLED {
-                        hpf_filter.b0 = hpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.b0 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.b1 = hpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.b1 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.b2 = hpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.b2 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.a1 = hpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.a1 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.a2 = hpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.a2 * COEFF_SMOOTH_ALPHA;
+                        let tc = TARGET_HPF_COEFFS;
+                        hpf_filter.b0 =
+                            hpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b0 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.b1 =
+                            hpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b1 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.b2 =
+                            hpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b2 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.a1 =
+                            hpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a1 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.a2 =
+                            hpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a2 * COEFF_SMOOTH_ALPHA;
                     }
                     if ADAPTIVE_LPF_ENABLED && VAD_ENABLED {
-                        lpf_filter.b0 = lpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.b0 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.b1 = lpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.b1 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.b2 = lpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.b2 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.a1 = lpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.a1 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.a2 = lpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.a2 * COEFF_SMOOTH_ALPHA;
+                        let tc = TARGET_LPF_COEFFS;
+                        lpf_filter.b0 =
+                            lpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b0 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.b1 =
+                            lpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b1 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.b2 =
+                            lpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b2 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.a1 =
+                            lpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a1 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.a2 =
+                            lpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a2 * COEFF_SMOOTH_ALPHA;
                     }
                 }
-
-                let hpf_out = hpf_filter.process(centered_f32);
-                let lpf_out = lpf_filter.process(hpf_out);
-
-                let x_hat_minus_k = kalman_x_hat;
-                let p_minus_k = kalman_p + KALMAN_Q_BASE;
-                let innovation = lpf_out - x_hat_minus_k;
-                let mut current_kalman_r = KALMAN_R_FIXED;
+                let hpf_out_preroll = hpf_filter.process(centered_f32);
+                let lpf_out_preroll = lpf_filter.process(hpf_out_preroll);
+                let x_hat_minus_k_preroll = kalman_x_hat;
+                let p_minus_k_preroll = kalman_p + KALMAN_Q_BASE;
+                let innovation_preroll = lpf_out_preroll - x_hat_minus_k_preroll;
+                let mut current_kalman_r_preroll = KALMAN_R_FIXED;
                 if ADAPTIVE_KALMAN_R_ENABLED {
                     unsafe {
                         INNOVATION_VARIANCE_ESTIMATE = (1.0 - INNOVATION_ALPHA)
                             * INNOVATION_VARIANCE_ESTIMATE
-                            + INNOVATION_ALPHA * innovation * innovation;
+                            + INNOVATION_ALPHA * innovation_preroll * innovation_preroll;
                         if INNOVATION_VARIANCE_ESTIMATE > INNOVATION_VAR_HIGH_THRESH {
-                            current_kalman_r = KALMAN_R_MIN;
+                            current_kalman_r_preroll = KALMAN_R_MIN;
                         } else if INNOVATION_VARIANCE_ESTIMATE < INNOVATION_VAR_LOW_THRESH {
-                            current_kalman_r = KALMAN_R_MAX;
+                            current_kalman_r_preroll = KALMAN_R_MAX;
                         } else {
-                            current_kalman_r = KALMAN_R_FIXED;
+                            current_kalman_r_preroll = KALMAN_R_FIXED;
                         }
                     }
                 }
-                let k_k = p_minus_k / (p_minus_k + current_kalman_r);
-                kalman_x_hat = x_hat_minus_k + k_k * innovation;
-                kalman_p = (1.0 - k_k) * p_minus_k;
+                let k_k_preroll =
+                    p_minus_k_preroll / (p_minus_k_preroll + current_kalman_r_preroll);
+                kalman_x_hat = x_hat_minus_k_preroll + k_k_preroll * innovation_preroll;
+                kalman_p = (1.0 - k_k_preroll) * p_minus_k_preroll;
 
                 if (i + 1) % (PRE_ROLL_SAMPLES / 4) == 0 && PRE_ROLL_SAMPLES >= 4 {
                     debug!(
@@ -501,7 +593,7 @@ async fn main(_spawner: Spawner) {
                         i + 1,
                         PRE_ROLL_SAMPLES,
                         unsafe { VAD_IS_SPEECH },
-                        current_kalman_r
+                        current_kalman_r_preroll
                     );
                 }
             }
@@ -523,7 +615,7 @@ async fn main(_spawner: Spawner) {
             let mut buffer_idx: usize = 0;
             let mut sample_count: u64 = 0;
 
-            while Instant::now() - start_time < record_duration {
+            'processed_loop: while Instant::now() - start_time < record_duration {
                 let x_n = adc.read(&mut mic_pin) as f32;
                 dc_estimate_lpf_state = DC_ESTIMATE_LPF_ALPHA * x_n
                     + (1.0 - DC_ESTIMATE_LPF_ALPHA) * dc_estimate_lpf_state;
@@ -531,11 +623,11 @@ async fn main(_spawner: Spawner) {
 
                 if VAD_ENABLED {
                     unsafe {
+                        /* VAD Logic */
                         let current_abs_energy = fabsf(centered_f32);
                         VAD_CURRENT_ENERGY = (1.0 - VAD_ENERGY_ALPHA) * VAD_CURRENT_ENERGY
                             + VAD_ENERGY_ALPHA * current_abs_energy;
                         VAD_CURRENT_ENERGY = VAD_CURRENT_ENERGY.max(VAD_MIN_NOISE_LEVEL / 10.0);
-
                         if VAD_CURRENT_ENERGY < VAD_NOISE_LEVEL_ESTIMATE {
                             VAD_NOISE_LEVEL_ESTIMATE = (1.0 - VAD_NOISE_EST_ALPHA_RISE)
                                 * VAD_NOISE_LEVEL_ESTIMATE
@@ -547,7 +639,6 @@ async fn main(_spawner: Spawner) {
                         }
                         VAD_NOISE_LEVEL_ESTIMATE =
                             VAD_NOISE_LEVEL_ESTIMATE.max(VAD_MIN_NOISE_LEVEL);
-
                         if VAD_IS_SPEECH {
                             if VAD_CURRENT_ENERGY
                                 < VAD_NOISE_LEVEL_ESTIMATE * VAD_NOISE_THRESH_FACTOR
@@ -569,7 +660,6 @@ async fn main(_spawner: Spawner) {
                         if VAD_HANGOVER_COUNT > 0 {
                             VAD_HANGOVER_COUNT -= 1;
                         }
-
                         if VAD_IS_SPEECH != PREVIOUS_VAD_IS_SPEECH {
                             if ADAPTIVE_HPF_ENABLED {
                                 TARGET_HPF_COEFFS = if VAD_IS_SPEECH {
@@ -589,34 +679,35 @@ async fn main(_spawner: Spawner) {
                         PREVIOUS_VAD_IS_SPEECH = VAD_IS_SPEECH;
                     }
                 }
-
                 unsafe {
+                    /* Coeff smoothing */
                     if ADAPTIVE_HPF_ENABLED && VAD_ENABLED {
-                        hpf_filter.b0 = hpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.b0 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.b1 = hpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.b1 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.b2 = hpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.b2 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.a1 = hpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.a1 * COEFF_SMOOTH_ALPHA;
-                        hpf_filter.a2 = hpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_HPF_COEFFS.a2 * COEFF_SMOOTH_ALPHA;
+                        let tc = TARGET_HPF_COEFFS;
+                        hpf_filter.b0 =
+                            hpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b0 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.b1 =
+                            hpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b1 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.b2 =
+                            hpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b2 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.a1 =
+                            hpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a1 * COEFF_SMOOTH_ALPHA;
+                        hpf_filter.a2 =
+                            hpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a2 * COEFF_SMOOTH_ALPHA;
                     }
                     if ADAPTIVE_LPF_ENABLED && VAD_ENABLED {
-                        lpf_filter.b0 = lpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.b0 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.b1 = lpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.b1 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.b2 = lpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.b2 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.a1 = lpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.a1 * COEFF_SMOOTH_ALPHA;
-                        lpf_filter.a2 = lpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA)
-                            + TARGET_LPF_COEFFS.a2 * COEFF_SMOOTH_ALPHA;
+                        let tc = TARGET_LPF_COEFFS;
+                        lpf_filter.b0 =
+                            lpf_filter.b0 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b0 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.b1 =
+                            lpf_filter.b1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b1 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.b2 =
+                            lpf_filter.b2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.b2 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.a1 =
+                            lpf_filter.a1 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a1 * COEFF_SMOOTH_ALPHA;
+                        lpf_filter.a2 =
+                            lpf_filter.a2 * (1.0 - COEFF_SMOOTH_ALPHA) + tc.a2 * COEFF_SMOOTH_ALPHA;
                     }
                 }
-
                 let hpf_out = hpf_filter.process(centered_f32);
                 let lpf_out = lpf_filter.process(hpf_out);
 
@@ -654,10 +745,14 @@ async fn main(_spawner: Spawner) {
 
                 if buffer_idx >= OUTPUT_SAMPLES_PER_CHUNK {
                     let data_bytes: &[u8] = bytemuck::cast_slice(&output_buffer);
-                    match uart.blocking_write(data_bytes) {
+                    match audio_ep_in.write(data_bytes).await {
                         Ok(()) => {}
-                        Err(e) => {
-                            warn!("UART write error: {:?}", e);
+                        Err(embassy_usb::driver::EndpointError::BufferOverflow) => {
+                            warn!("USB write error (Processed): BufferOverflow.");
+                        }
+                        Err(embassy_usb::driver::EndpointError::Disabled) => {
+                            error!("USB write error (Processed): EndpointDisabled.");
+                            break 'processed_loop;
                         }
                     }
                     buffer_idx = 0;
@@ -672,13 +767,14 @@ async fn main(_spawner: Spawner) {
                         );
                     }
                     Timer::after_ticks(0).await;
+                    if DEBUG_DELAY_MS_AFTER_CHUNK > 0 {
+                        Timer::after_millis(DEBUG_DELAY_MS_AFTER_CHUNK).await;
+                    }
                 }
             }
             let end_time = Instant::now();
-
             let elapsed_duration = end_time - start_time;
             let elapsed_micros = elapsed_duration.as_micros();
-
             if elapsed_micros > 0 && sample_count > 0 {
                 let estimated_rate = (sample_count as f64 * 1_000_000.0) / elapsed_micros as f64;
                 info!(
@@ -690,35 +786,28 @@ async fn main(_spawner: Spawner) {
                     fabsf(estimated_rate as f32 - SAMPLE_RATE_HZ) / SAMPLE_RATE_HZ * 100.0;
                 if rate_diff_percent > 5.0 {
                     warn!(
-                        "Actual rate ({=f64} Hz) differs by {=f32}% from assumed rate ({=f32} Hz)! Filter tuning may be inaccurate.",
+                        "Actual rate ({=f64} Hz) differs by {=f32}% from assumed rate ({=f32} Hz)!",
                         estimated_rate, rate_diff_percent, SAMPLE_RATE_HZ
-                    );
-                    warn!(
-                        "Consider updating SAMPLE_RATE_HZ to ~{=f64} Hz and recompiling.",
-                        estimated_rate
                     );
                 }
             } else {
-                warn!(
-                    "PROCESSED Recording finished. Could not estimate sample rate (duration or count was zero)."
-                );
+                warn!("PROCESSED Recording finished. Could not estimate sample rate.");
             }
-
             if buffer_idx > 0 {
                 warn!(
                     "Sending remaining {=usize} PROCESSED i16 values from buffer...",
                     buffer_idx
                 );
                 let data_bytes: &[u8] = bytemuck::cast_slice(&output_buffer[0..buffer_idx]);
-                match uart.blocking_write(data_bytes) {
+                match audio_ep_in.write(data_bytes).await {
                     Ok(()) => {}
                     Err(e) => {
-                        warn!("UART write error on final chunk: {:?}", e);
+                        warn!("USB write error on final PROCESSED chunk: {:?}", e);
                     }
                 }
             }
         } else {
-            // --- RAW AUDIO PATH ---
+            // RAW AUDIO PATH
             info!(
                 "RAW button confirmed. Starting {=u64} second RAW recording...",
                 RECORD_DURATION_SECS
@@ -728,13 +817,11 @@ async fn main(_spawner: Spawner) {
             let mut buffer_idx: usize = 0;
             let mut sample_count: u64 = 0;
 
-            while Instant::now() - start_time < record_duration {
+            'raw_loop: while Instant::now() - start_time < record_duration {
                 let adc_val_u16 = adc.read(&mut mic_pin);
-
                 let raw_i16 = (adc_val_u16 as i32 - RAW_ADC_DC_OFFSET as i32)
                     .max(i16::MIN as i32)
                     .min(i16::MAX as i32) as i16;
-
                 sample_count += 1;
                 if buffer_idx < OUTPUT_SAMPLES_PER_CHUNK {
                     output_buffer[buffer_idx] = raw_i16;
@@ -743,10 +830,14 @@ async fn main(_spawner: Spawner) {
 
                 if buffer_idx >= OUTPUT_SAMPLES_PER_CHUNK {
                     let data_bytes: &[u8] = bytemuck::cast_slice(&output_buffer);
-                    match uart.blocking_write(data_bytes) {
+                    match audio_ep_in.write(data_bytes).await {
                         Ok(()) => {}
-                        Err(e) => {
-                            warn!("RAW UART write error: {:?}", e);
+                        Err(embassy_usb::driver::EndpointError::BufferOverflow) => {
+                            warn!("RAW USB write error: BufferOverflow.");
+                        }
+                        Err(embassy_usb::driver::EndpointError::Disabled) => {
+                            error!("RAW USB write error: EndpointDisabled.");
+                            break 'raw_loop;
                         }
                     }
                     buffer_idx = 0;
@@ -757,13 +848,14 @@ async fn main(_spawner: Spawner) {
                         );
                     }
                     Timer::after_ticks(0).await;
+                    if DEBUG_DELAY_MS_AFTER_CHUNK > 0 {
+                        Timer::after_millis(DEBUG_DELAY_MS_AFTER_CHUNK).await;
+                    }
                 }
             }
             let end_time = Instant::now();
-
             let elapsed_duration = end_time - start_time;
             let elapsed_micros = elapsed_duration.as_micros();
-
             if elapsed_micros > 0 && sample_count > 0 {
                 let estimated_rate = (sample_count as f64 * 1_000_000.0) / elapsed_micros as f64;
                 info!(
@@ -780,21 +872,18 @@ async fn main(_spawner: Spawner) {
                     );
                 }
             } else {
-                warn!(
-                    "RAW Recording finished. Could not estimate sample rate (duration or count was zero)."
-                );
+                warn!("RAW Recording finished. Could not estimate sample rate.");
             }
-
             if buffer_idx > 0 {
                 warn!(
                     "Sending remaining {=usize} RAW i16 values from buffer...",
                     buffer_idx
                 );
                 let data_bytes: &[u8] = bytemuck::cast_slice(&output_buffer[0..buffer_idx]);
-                match uart.blocking_write(data_bytes) {
+                match audio_ep_in.write(data_bytes).await {
                     Ok(()) => {}
                     Err(e) => {
-                        warn!("UART write error on final RAW chunk: {:?}", e);
+                        warn!("USB write error on final RAW chunk: {:?}", e);
                     }
                 }
             }
