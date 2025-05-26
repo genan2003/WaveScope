@@ -27,7 +27,7 @@ const RECORD_DURATION_SECS: u64 = 10;
 const PRE_ROLL_SAMPLES: usize = 2048;
 
 // --- Filter Configuration ---
-const SAMPLE_RATE_HZ: f32 = 16579.0; //before was 32730.0
+const SAMPLE_RATE_HZ: f32 = 20383.0;
 const HPF_Q: f32 = 0.707;
 const LPF_Q: f32 = 0.707;
 
@@ -63,7 +63,7 @@ const HPF_CUTOFF_NOISE_HZ: f32 = 180.0;
 // --- Adaptive LPF Parameters (used if VAD_ENABLED) ---
 const ADAPTIVE_LPF_ENABLED: bool = true;
 const LPF_CUTOFF_SPEECH_HZ: f32 = 6000.0;
-const LPF_CUTOFF_NOISE_HZ: f32 = 3000.0;
+const LPF_CUTOFF_NOISE_HZ: f32 = 2000.0;
 
 // Fallback static cutoffs if VAD_ENABLED = false
 const HPF_CUTOFF_STATIC_HZ: f32 = 120.0;
@@ -78,6 +78,10 @@ const SCALING_FACTOR: f32 = 0.6;
 const I16_MAX_F32: f32 = 32767.0;
 const I16_MIN_F32: f32 = -32768.0;
 const RAW_ADC_DC_OFFSET: i16 = 2048;
+
+// <<< ADDED: Noise Gate Configuration
+const NOISE_GATE_ENABLED: bool = true;
+const NOISE_GATE_ATTENUATION_FACTOR: f32 = 0.05; // 0.0 = Mute, 1.0 = No attenuation. 0.05 means 95% reduction.
 
 const DEBUG_DELAY_MS_AFTER_CHUNK: u64 = 0;
 
@@ -162,12 +166,11 @@ impl BiquadFilter {
     }
 }
 
-// Changed to USB interrupt
 bind_interrupts!(struct Irqs {
     OTG_FS => UsbInterruptHandler<USB_OTG_FS>;
 });
 
-const DEVICE_INTERFACE_GUIDS: &[&str] = &["{AFB9A6FB-30BA-44BC-9232-806CFC8753CC}"]; // Keep your GUID
+const DEVICE_INTERFACE_GUIDS: &[&str] = &["{AFB9A6FB-30BA-44BC-9232-806CFC8753CC}"];
 
 #[derive(Clone, Copy, PartialEq, Debug, defmt::Format)]
 enum ButtonChoice {
@@ -185,13 +188,13 @@ async fn wait_for_either_button_press(
         let raw_high = raw_button.is_high();
         if counter % 200 == 0 {
             debug!(
-                "Button states: Process (PC13) is_high = {}, Raw (PC0) is_high = {}",
+                "Button states: Process (PC3) is_high = {}, Raw (PC0) is_high = {}",
                 process_high, raw_high
             );
         }
         counter = counter.wrapping_add(1);
         if process_high {
-            debug!("Process Button (PC13) pressed!");
+            debug!("Process Button (PC3) pressed!");
             return ButtonChoice::Process;
         }
         if raw_high {
@@ -243,7 +246,6 @@ static mut TARGET_LPF_COEFFS: BiquadCoeffs = BiquadCoeffs {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    // Added spawner
     info!(
         "Starting Dual-Mode USB Audio Recorder. Assumed Sample Rate: {=f32} Hz",
         SAMPLE_RATE_HZ
@@ -252,6 +254,13 @@ async fn main(spawner: Spawner) {
         warn!(
             "DEBUG MODE: Artificial delay of {=u64}ms inserted after each USB chunk sent!",
             DEBUG_DELAY_MS_AFTER_CHUNK
+        );
+    }
+    if NOISE_GATE_ENABLED && VAD_ENABLED {
+        // <<< ADDED
+        info!(
+            "Noise Gate is ENABLED for processed audio during non-speech periods. Attenuation: {=f32}",
+            NOISE_GATE_ATTENUATION_FACTOR
         );
     }
 
@@ -279,7 +288,6 @@ async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(sys_config);
     info!("Clocks configured for USB");
 
-    // USB Setup
     static EP_OUT_BUFFER: StaticCell<[u8; 256]> = StaticCell::new();
     static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
     static BOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
@@ -370,12 +378,14 @@ async fn main(spawner: Spawner) {
 
     let mut delay = Delay;
     let mut adc = Adc::new(p.ADC1, &mut delay);
-    adc.set_sample_time(SampleTime::CYCLES480);
+    adc.set_sample_time(SampleTime::CYCLES84);
     let mut mic_pin = p.PA3;
 
-    let button_process = Input::new(p.PC13, Pull::Down);
+    let button_process = Input::new(p.PC3, Pull::Down);
     let button_raw = Input::new(p.PC0, Pull::Down);
-    info!("Peripherals Initialized. Process Button: PC13, Raw Button: PC0");
+    info!(
+        "Peripherals Initialized. Process Button: PC13, Raw Button: PC0. ADC SampleTime set (check logs for actual rate)."
+    );
 
     let mut output_buffer = [0i16; OUTPUT_SAMPLES_PER_CHUNK];
 
@@ -424,7 +434,6 @@ async fn main(spawner: Spawner) {
             dc_estimate_lpf_state = initial_sample_u16 as f32;
 
             unsafe {
-                // Resetting VAD and filter states
                 INNOVATION_VARIANCE_ESTIMATE = INITIAL_INNOVATION_VARIANCE;
                 VAD_IS_SPEECH = false;
                 PREVIOUS_VAD_IS_SPEECH = false;
@@ -464,7 +473,6 @@ async fn main(spawner: Spawner) {
             );
             let pre_roll_start_time = Instant::now();
             for i in 0..PRE_ROLL_SAMPLES {
-                // Full pre-roll DSP logic
                 let x_n = adc.read(&mut mic_pin) as f32;
                 dc_estimate_lpf_state = DC_ESTIMATE_LPF_ALPHA * x_n
                     + (1.0 - DC_ESTIMATE_LPF_ALPHA) * dc_estimate_lpf_state;
@@ -472,7 +480,6 @@ async fn main(spawner: Spawner) {
 
                 if VAD_ENABLED {
                     unsafe {
-                        /* VAD Logic as in your original */
                         let current_abs_energy = fabsf(centered_f32);
                         VAD_CURRENT_ENERGY = (1.0 - VAD_ENERGY_ALPHA) * VAD_CURRENT_ENERGY
                             + VAD_ENERGY_ALPHA * current_abs_energy;
@@ -574,10 +581,14 @@ async fn main(spawner: Spawner) {
                             * INNOVATION_VARIANCE_ESTIMATE
                             + INNOVATION_ALPHA * innovation_preroll * innovation_preroll;
                         if INNOVATION_VARIANCE_ESTIMATE > INNOVATION_VAR_HIGH_THRESH {
-                            current_kalman_r_preroll = KALMAN_R_MIN;
-                        } else if INNOVATION_VARIANCE_ESTIMATE < INNOVATION_VAR_LOW_THRESH {
                             current_kalman_r_preroll = KALMAN_R_MAX;
-                        } else {
+                        }
+                        // High innovation variance -> measurement noisy -> increase R
+                        else if INNOVATION_VARIANCE_ESTIMATE < INNOVATION_VAR_LOW_THRESH {
+                            current_kalman_r_preroll = KALMAN_R_MIN;
+                        }
+                        // Low innovation variance -> measurement clean -> decrease R
+                        else {
                             current_kalman_r_preroll = KALMAN_R_FIXED;
                         }
                     }
@@ -623,7 +634,6 @@ async fn main(spawner: Spawner) {
 
                 if VAD_ENABLED {
                     unsafe {
-                        /* VAD Logic */
                         let current_abs_energy = fabsf(centered_f32);
                         VAD_CURRENT_ENERGY = (1.0 - VAD_ENERGY_ALPHA) * VAD_CURRENT_ENERGY
                             + VAD_ENERGY_ALPHA * current_abs_energy;
@@ -680,7 +690,6 @@ async fn main(spawner: Spawner) {
                     }
                 }
                 unsafe {
-                    /* Coeff smoothing */
                     if ADAPTIVE_HPF_ENABLED && VAD_ENABLED {
                         let tc = TARGET_HPF_COEFFS;
                         hpf_filter.b0 =
@@ -721,9 +730,9 @@ async fn main(spawner: Spawner) {
                             * INNOVATION_VARIANCE_ESTIMATE
                             + INNOVATION_ALPHA * innovation * innovation;
                         if INNOVATION_VARIANCE_ESTIMATE > INNOVATION_VAR_HIGH_THRESH {
-                            current_kalman_r = KALMAN_R_MIN;
-                        } else if INNOVATION_VARIANCE_ESTIMATE < INNOVATION_VAR_LOW_THRESH {
                             current_kalman_r = KALMAN_R_MAX;
+                        } else if INNOVATION_VARIANCE_ESTIMATE < INNOVATION_VAR_LOW_THRESH {
+                            current_kalman_r = KALMAN_R_MIN;
                         } else {
                             current_kalman_r = KALMAN_R_FIXED;
                         }
@@ -733,7 +742,14 @@ async fn main(spawner: Spawner) {
                 kalman_x_hat = x_hat_minus_k + k_k * innovation;
                 kalman_p = (1.0 - k_k) * p_minus_k;
 
-                let scaled_f32 = kalman_x_hat * SCALING_FACTOR;
+                // <<< ADDED: Noise Gate Logic >>>
+                let mut final_sample_f32 = kalman_x_hat;
+                if NOISE_GATE_ENABLED && VAD_ENABLED && unsafe { !VAD_IS_SPEECH } {
+                    final_sample_f32 *= NOISE_GATE_ATTENUATION_FACTOR;
+                }
+                // <<< END NOISE GATE LOGIC >>>
+
+                let scaled_f32 = final_sample_f32 * SCALING_FACTOR; // Use the (potentially) gated sample
                 let clamped_f32 = scaled_f32.max(I16_MIN_F32).min(I16_MAX_F32);
                 let processed_i16 = clamped_f32 as i16;
 
@@ -816,12 +832,15 @@ async fn main(spawner: Spawner) {
             let record_duration = Duration::from_secs(RECORD_DURATION_SECS);
             let mut buffer_idx: usize = 0;
             let mut sample_count: u64 = 0;
+            let mut raw_dc_estimate: f32 = initial_sample_u16 as f32;
 
             'raw_loop: while Instant::now() - start_time < record_duration {
                 let adc_val_u16 = adc.read(&mut mic_pin);
-                let raw_i16 = (adc_val_u16 as i32 - RAW_ADC_DC_OFFSET as i32)
-                    .max(i16::MIN as i32)
-                    .min(i16::MAX as i32) as i16;
+                raw_dc_estimate = DC_ESTIMATE_LPF_ALPHA * (adc_val_u16 as f32)
+                    + (1.0 - DC_ESTIMATE_LPF_ALPHA) * raw_dc_estimate;
+                let centered_raw_f32 = adc_val_u16 as f32 - raw_dc_estimate;
+                let raw_i16 = centered_raw_f32.clamp(I16_MIN_F32, I16_MAX_F32) as i16;
+
                 sample_count += 1;
                 if buffer_idx < OUTPUT_SAMPLES_PER_CHUNK {
                     output_buffer[buffer_idx] = raw_i16;
