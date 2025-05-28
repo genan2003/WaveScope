@@ -1,14 +1,18 @@
 #![no_std]
 #![no_main]
 
-use defmt::{debug, error, info, warn};
+use defmt::{debug, info, warn};
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, SampleTime};
-use embassy_stm32::gpio::{Input, Pull};
-use embassy_stm32::peripherals::USB_OTG_FS;
+use embassy_stm32::gpio::{Input, OutputType, Pull};
+use embassy_stm32::peripherals::{TIM1, USB_OTG_FS};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::usb::{Driver as Stm32UsbDriver, InterruptHandler as UsbInterruptHandler};
-use embassy_stm32::{Config, bind_interrupts};
+use embassy_stm32::{Config as GlobalConfig, bind_interrupts};
+
+use embassy_stm32::time::khz;
+use embassy_stm32::timer::Channel as PwmChannel;
+use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm};
 
 use embassy_usb::driver::Endpoint as UsbEndpointTrait;
 use embassy_usb::driver::EndpointIn;
@@ -27,7 +31,7 @@ const RECORD_DURATION_SECS: u64 = 10;
 const PRE_ROLL_SAMPLES: usize = 2048;
 
 // --- Filter Configuration ---
-const SAMPLE_RATE_HZ: f32 = 20383.0;
+const SAMPLE_RATE_HZ: f32 = 17174.0; //before was 20383.0
 const HPF_Q: f32 = 0.707;
 const LPF_Q: f32 = 0.707;
 
@@ -79,9 +83,8 @@ const I16_MAX_F32: f32 = 32767.0;
 const I16_MIN_F32: f32 = -32768.0;
 const RAW_ADC_DC_OFFSET: i16 = 2048;
 
-// <<< ADDED: Noise Gate Configuration
 const NOISE_GATE_ENABLED: bool = true;
-const NOISE_GATE_ATTENUATION_FACTOR: f32 = 0.05; // 0.0 = Mute, 1.0 = No attenuation. 0.05 means 95% reduction.
+const NOISE_GATE_ATTENUATION_FACTOR: f32 = 0.05;
 
 const DEBUG_DELAY_MS_AFTER_CHUNK: u64 = 0;
 
@@ -257,14 +260,13 @@ async fn main(spawner: Spawner) {
         );
     }
     if NOISE_GATE_ENABLED && VAD_ENABLED {
-        // <<< ADDED
         info!(
             "Noise Gate is ENABLED for processed audio during non-speech periods. Attenuation: {=f32}",
             NOISE_GATE_ATTENUATION_FACTOR
         );
     }
 
-    let mut sys_config = Config::default();
+    let mut sys_config = GlobalConfig::default();
     {
         use embassy_stm32::rcc::*;
         sys_config.rcc.hse = Some(Hse {
@@ -287,6 +289,40 @@ async fn main(spawner: Spawner) {
     }
     let p = embassy_stm32::init(sys_config);
     info!("Clocks configured for USB");
+
+    // --- LED PWM Setup using SimplePwm with TIM1 ---
+    // Blue LED (Processed) on PE9 (TIM1_CH1)
+    // Red LED (Raw) on PE11 (TIM1_CH2)
+
+    let blue_led_pwm_pin = PwmPin::new_ch1(p.PE9, OutputType::PushPull);
+    let red_led_pwm_pin = PwmPin::new_ch2(p.PE11, OutputType::PushPull);
+
+    let mut pwm_leds = SimplePwm::new(
+        p.TIM1,
+        Some(blue_led_pwm_pin),
+        Some(red_led_pwm_pin),
+        None,
+        None,
+        khz(1),
+        Default::default(),
+    );
+
+    let max_duty = pwm_leds.get_max_duty();
+
+    pwm_leds.enable(PwmChannel::Ch1);
+    pwm_leds.enable(PwmChannel::Ch2);
+
+    pwm_leds.set_duty(PwmChannel::Ch1, 0);
+    pwm_leds.set_duty(PwmChannel::Ch2, 0);
+
+    info!(
+        "Blue LED (Processed) PWM on PE9 (TIM1_CH1), Max Duty: {}",
+        max_duty
+    );
+    info!(
+        "Red LED (Raw) PWM on PE11 (TIM1_CH2), Max Duty: {}",
+        max_duty
+    );
 
     static EP_OUT_BUFFER: StaticCell<[u8; 256]> = StaticCell::new();
     static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
@@ -383,35 +419,32 @@ async fn main(spawner: Spawner) {
 
     let button_process = Input::new(p.PC3, Pull::Down);
     let button_raw = Input::new(p.PC0, Pull::Down);
-    info!(
-        "Peripherals Initialized. Process Button: PC13, Raw Button: PC0. ADC SampleTime set (check logs for actual rate)."
-    );
+    info!("Peripherals Initialized. Process Button: PC3, Raw Button: PC0. ADC SampleTime set.");
 
     let mut output_buffer = [0i16; OUTPUT_SAMPLES_PER_CHUNK];
-
     let mut dc_estimate_lpf_state: f32 = 0.0;
-    let initial_hpf_coeffs_val = if VAD_ENABLED && ADAPTIVE_HPF_ENABLED {
+    let mut hpf_filter = BiquadFilter::new(if VAD_ENABLED && ADAPTIVE_HPF_ENABLED {
         hpf_coeffs_noise
     } else {
         hpf_coeffs_static
-    };
-    let initial_lpf_coeffs_val = if VAD_ENABLED && ADAPTIVE_LPF_ENABLED {
+    });
+    let mut lpf_filter = BiquadFilter::new(if VAD_ENABLED && ADAPTIVE_LPF_ENABLED {
         lpf_coeffs_noise
     } else {
         lpf_coeffs_static
-    };
-    let mut hpf_filter = BiquadFilter::new(initial_hpf_coeffs_val);
-    let mut lpf_filter = BiquadFilter::new(initial_lpf_coeffs_val);
+    });
     let mut kalman_x_hat: f32 = 0.0;
     let mut kalman_p: f32 = 1.0;
 
     loop {
-        info!("Waiting for PROCESS button (PC13) or RAW button (PC0)...");
+        info!("Waiting for PROCESS button (PC3) or RAW button (PC0)...");
+        pwm_leds.set_duty(PwmChannel::Ch1, 0);
+        pwm_leds.set_duty(PwmChannel::Ch2, 0);
+
         audio_ep_in.wait_enabled().await;
         info!("USB Host is ready.");
 
         let button_choice = wait_for_either_button_press(&button_process, &button_raw).await;
-
         let (pressed_button_ref, is_raw_mode): (&Input<'_>, bool) = match button_choice {
             ButtonChoice::Process => (&button_process, false),
             ButtonChoice::Raw => (&button_raw, true),
@@ -427,12 +460,17 @@ async fn main(spawner: Spawner) {
         }
 
         let initial_sample_u16 = adc.read(&mut mic_pin);
+        let record_duration = Duration::from_secs(RECORD_DURATION_SECS);
+        let record_duration_total_millis = record_duration.as_millis() as u64;
 
         if !is_raw_mode {
             // PROCESSED PATH
             info!("PROCESS button confirmed. Starting processed recording pre-roll...");
-            dc_estimate_lpf_state = initial_sample_u16 as f32;
+            pwm_leds.set_duty(PwmChannel::Ch2, 0);
+            pwm_leds.set_duty(PwmChannel::Ch1, max_duty);
+            info!("Blue LED (Processed PE9) ON at full intensity");
 
+            dc_estimate_lpf_state = initial_sample_u16 as f32;
             unsafe {
                 INNOVATION_VARIANCE_ESTIMATE = INITIAL_INNOVATION_VARIANCE;
                 VAD_IS_SPEECH = false;
@@ -441,7 +479,6 @@ async fn main(spawner: Spawner) {
                 VAD_CURRENT_ENERGY = VAD_MIN_NOISE_LEVEL / 2.0;
                 VAD_NOISE_LEVEL_ESTIMATE = VAD_MIN_NOISE_LEVEL * VAD_SPEECH_THRESH_FACTOR * 1.5;
                 VAD_NOISE_LEVEL_ESTIMATE = VAD_NOISE_LEVEL_ESTIMATE.max(VAD_MIN_NOISE_LEVEL);
-
                 if VAD_ENABLED {
                     TARGET_HPF_COEFFS = if ADAPTIVE_HPF_ENABLED {
                         hpf_coeffs_noise
@@ -460,7 +497,6 @@ async fn main(spawner: Spawner) {
                 hpf_filter = BiquadFilter::new(TARGET_HPF_COEFFS);
                 lpf_filter = BiquadFilter::new(TARGET_LPF_COEFFS);
             }
-
             let centered_init = initial_sample_u16 as f32 - dc_estimate_lpf_state;
             let hpf_init = hpf_filter.process(centered_init);
             let lpf_init = lpf_filter.process(hpf_init);
@@ -477,7 +513,6 @@ async fn main(spawner: Spawner) {
                 dc_estimate_lpf_state = DC_ESTIMATE_LPF_ALPHA * x_n
                     + (1.0 - DC_ESTIMATE_LPF_ALPHA) * dc_estimate_lpf_state;
                 let centered_f32 = x_n - dc_estimate_lpf_state;
-
                 if VAD_ENABLED {
                     unsafe {
                         let current_abs_energy = fabsf(centered_f32);
@@ -582,13 +617,9 @@ async fn main(spawner: Spawner) {
                             + INNOVATION_ALPHA * innovation_preroll * innovation_preroll;
                         if INNOVATION_VARIANCE_ESTIMATE > INNOVATION_VAR_HIGH_THRESH {
                             current_kalman_r_preroll = KALMAN_R_MAX;
-                        }
-                        // High innovation variance -> measurement noisy -> increase R
-                        else if INNOVATION_VARIANCE_ESTIMATE < INNOVATION_VAR_LOW_THRESH {
+                        } else if INNOVATION_VARIANCE_ESTIMATE < INNOVATION_VAR_LOW_THRESH {
                             current_kalman_r_preroll = KALMAN_R_MIN;
-                        }
-                        // Low innovation variance -> measurement clean -> decrease R
-                        else {
+                        } else {
                             current_kalman_r_preroll = KALMAN_R_FIXED;
                         }
                     }
@@ -597,7 +628,6 @@ async fn main(spawner: Spawner) {
                     p_minus_k_preroll / (p_minus_k_preroll + current_kalman_r_preroll);
                 kalman_x_hat = x_hat_minus_k_preroll + k_k_preroll * innovation_preroll;
                 kalman_p = (1.0 - k_k_preroll) * p_minus_k_preroll;
-
                 if (i + 1) % (PRE_ROLL_SAMPLES / 4) == 0 && PRE_ROLL_SAMPLES >= 4 {
                     debug!(
                         "Pre-roll: {}/{}, VAD Speech: {=bool}, K_R_adj: {=f32}",
@@ -608,10 +638,10 @@ async fn main(spawner: Spawner) {
                     );
                 }
             }
-            let pre_roll_duration = pre_roll_start_time.elapsed();
+            let pre_roll_duration_timer = pre_roll_start_time.elapsed();
             info!(
                 "Pre-roll complete. Took {=u64} us. Final VAD Speech: {=bool}, NoiseEst: {=f32}, Energy: {=f32}",
-                pre_roll_duration.as_micros(),
+                pre_roll_duration_timer.as_micros(),
                 unsafe { VAD_IS_SPEECH },
                 unsafe { VAD_NOISE_LEVEL_ESTIMATE },
                 unsafe { VAD_CURRENT_ENERGY }
@@ -622,16 +652,30 @@ async fn main(spawner: Spawner) {
                 RECORD_DURATION_SECS
             );
             let start_time = Instant::now();
-            let record_duration = Duration::from_secs(RECORD_DURATION_SECS);
             let mut buffer_idx: usize = 0;
             let mut sample_count: u64 = 0;
 
-            'processed_loop: while Instant::now() - start_time < record_duration {
+            'processed_loop: loop {
+                let current_time_loop = Instant::now();
+                let elapsed_since_start = current_time_loop - start_time;
+                if elapsed_since_start >= record_duration {
+                    break 'processed_loop;
+                }
+
+                if record_duration_total_millis > 0 {
+                    let elapsed_millis = elapsed_since_start.as_millis() as u64;
+                    let progress = elapsed_millis as f32 / record_duration_total_millis as f32;
+                    let intensity_factor = (1.0 - progress).max(0.0).min(1.0);
+                    let current_duty_blue = (intensity_factor * max_duty as f32) as u32;
+                    pwm_leds.set_duty(PwmChannel::Ch1, current_duty_blue);
+                } else {
+                    pwm_leds.set_duty(PwmChannel::Ch1, 0);
+                }
+
                 let x_n = adc.read(&mut mic_pin) as f32;
                 dc_estimate_lpf_state = DC_ESTIMATE_LPF_ALPHA * x_n
                     + (1.0 - DC_ESTIMATE_LPF_ALPHA) * dc_estimate_lpf_state;
                 let centered_f32 = x_n - dc_estimate_lpf_state;
-
                 if VAD_ENABLED {
                     unsafe {
                         let current_abs_energy = fabsf(centered_f32);
@@ -719,7 +763,6 @@ async fn main(spawner: Spawner) {
                 }
                 let hpf_out = hpf_filter.process(centered_f32);
                 let lpf_out = lpf_filter.process(hpf_out);
-
                 let x_hat_minus_k = kalman_x_hat;
                 let p_minus_k = kalman_p + KALMAN_Q_BASE;
                 let innovation = lpf_out - x_hat_minus_k;
@@ -741,15 +784,11 @@ async fn main(spawner: Spawner) {
                 let k_k = p_minus_k / (p_minus_k + current_kalman_r);
                 kalman_x_hat = x_hat_minus_k + k_k * innovation;
                 kalman_p = (1.0 - k_k) * p_minus_k;
-
-                // <<< ADDED: Noise Gate Logic >>>
                 let mut final_sample_f32 = kalman_x_hat;
                 if NOISE_GATE_ENABLED && VAD_ENABLED && unsafe { !VAD_IS_SPEECH } {
                     final_sample_f32 *= NOISE_GATE_ATTENUATION_FACTOR;
                 }
-                // <<< END NOISE GATE LOGIC >>>
-
-                let scaled_f32 = final_sample_f32 * SCALING_FACTOR; // Use the (potentially) gated sample
+                let scaled_f32 = final_sample_f32 * SCALING_FACTOR;
                 let clamped_f32 = scaled_f32.max(I16_MIN_F32).min(I16_MAX_F32);
                 let processed_i16 = clamped_f32 as i16;
 
@@ -758,7 +797,6 @@ async fn main(spawner: Spawner) {
                     output_buffer[buffer_idx] = processed_i16;
                     buffer_idx += 1;
                 }
-
                 if buffer_idx >= OUTPUT_SAMPLES_PER_CHUNK {
                     let data_bytes: &[u8] = bytemuck::cast_slice(&output_buffer);
                     match audio_ep_in.write(data_bytes).await {
@@ -767,7 +805,7 @@ async fn main(spawner: Spawner) {
                             warn!("USB write error (Processed): BufferOverflow.");
                         }
                         Err(embassy_usb::driver::EndpointError::Disabled) => {
-                            error!("USB write error (Processed): EndpointDisabled.");
+                            defmt::error!("USB write error (Processed): EndpointDisabled.");
                             break 'processed_loop;
                         }
                     }
@@ -788,9 +826,9 @@ async fn main(spawner: Spawner) {
                     }
                 }
             }
-            let end_time = Instant::now();
-            let elapsed_duration = end_time - start_time;
-            let elapsed_micros = elapsed_duration.as_micros();
+            let end_time_processed = Instant::now();
+            let elapsed_duration_processed = end_time_processed - start_time;
+            let elapsed_micros = elapsed_duration_processed.as_micros();
             if elapsed_micros > 0 && sample_count > 0 {
                 let estimated_rate = (sample_count as f64 * 1_000_000.0) / elapsed_micros as f64;
                 info!(
@@ -822,19 +860,41 @@ async fn main(spawner: Spawner) {
                     }
                 }
             }
+
+            pwm_leds.set_duty(PwmChannel::Ch1, 0);
+            info!("Blue LED (Processed PE9) OFF");
         } else {
             // RAW AUDIO PATH
             info!(
                 "RAW button confirmed. Starting {=u64} second RAW recording...",
                 RECORD_DURATION_SECS
             );
+            pwm_leds.set_duty(PwmChannel::Ch1, 0);
+            pwm_leds.set_duty(PwmChannel::Ch2, max_duty);
+            info!("Red LED (Raw PE11) ON at full intensity");
+
             let start_time = Instant::now();
-            let record_duration = Duration::from_secs(RECORD_DURATION_SECS);
             let mut buffer_idx: usize = 0;
             let mut sample_count: u64 = 0;
             let mut raw_dc_estimate: f32 = initial_sample_u16 as f32;
 
-            'raw_loop: while Instant::now() - start_time < record_duration {
+            'raw_loop: loop {
+                let current_time_loop = Instant::now();
+                let elapsed_since_start = current_time_loop - start_time;
+                if elapsed_since_start >= record_duration {
+                    break 'raw_loop;
+                }
+
+                if record_duration_total_millis > 0 {
+                    let elapsed_millis = elapsed_since_start.as_millis() as u64;
+                    let progress = elapsed_millis as f32 / record_duration_total_millis as f32;
+                    let intensity_factor = (1.0 - progress).max(0.0).min(1.0);
+                    let current_duty_red = (intensity_factor * max_duty as f32) as u32;
+                    pwm_leds.set_duty(PwmChannel::Ch2, current_duty_red);
+                } else {
+                    pwm_leds.set_duty(PwmChannel::Ch2, 0);
+                }
+
                 let adc_val_u16 = adc.read(&mut mic_pin);
                 raw_dc_estimate = DC_ESTIMATE_LPF_ALPHA * (adc_val_u16 as f32)
                     + (1.0 - DC_ESTIMATE_LPF_ALPHA) * raw_dc_estimate;
@@ -846,7 +906,6 @@ async fn main(spawner: Spawner) {
                     output_buffer[buffer_idx] = raw_i16;
                     buffer_idx += 1;
                 }
-
                 if buffer_idx >= OUTPUT_SAMPLES_PER_CHUNK {
                     let data_bytes: &[u8] = bytemuck::cast_slice(&output_buffer);
                     match audio_ep_in.write(data_bytes).await {
@@ -855,7 +914,7 @@ async fn main(spawner: Spawner) {
                             warn!("RAW USB write error: BufferOverflow.");
                         }
                         Err(embassy_usb::driver::EndpointError::Disabled) => {
-                            error!("RAW USB write error: EndpointDisabled.");
+                            defmt::error!("RAW USB write error: EndpointDisabled.");
                             break 'raw_loop;
                         }
                     }
@@ -872,9 +931,9 @@ async fn main(spawner: Spawner) {
                     }
                 }
             }
-            let end_time = Instant::now();
-            let elapsed_duration = end_time - start_time;
-            let elapsed_micros = elapsed_duration.as_micros();
+            let end_time_raw = Instant::now();
+            let elapsed_duration_raw = end_time_raw - start_time;
+            let elapsed_micros = elapsed_duration_raw.as_micros();
             if elapsed_micros > 0 && sample_count > 0 {
                 let estimated_rate = (sample_count as f64 * 1_000_000.0) / elapsed_micros as f64;
                 info!(
@@ -906,6 +965,9 @@ async fn main(spawner: Spawner) {
                     }
                 }
             }
+
+            pwm_leds.set_duty(PwmChannel::Ch2, 0);
+            info!("Red LED (Raw PE11) OFF");
         }
 
         info!("Waiting for {:?} button release...", button_choice);
