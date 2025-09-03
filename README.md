@@ -1,11 +1,11 @@
-# 🎵 WaveScope
+# WaveScope
 
 **WaveScope** is a real-time audio signal processing and visualization device that demonstrates two core principles in digital signal processing: **modulation** and **filtering**.  
 It captures sound from an **electret microphone (MAX4466)**, processes it using advanced DSP techniques on an **STM32 NUCLEO-F767ZI** microcontroller, and sends the results to a computer for **real-time audio feedback and plotting**.
 
 ---
 
-## ✨ Features
+## Features
 
 - **Real-Time Audio Capture** from an electret microphone (MAX4466)
 - **Biquad Filter** for precise frequency-based filtering
@@ -18,14 +18,14 @@ It captures sound from an **electret microphone (MAX4466)**, processes it using 
 
 ---
 
-## 🎯 Motivation
+## Motivation
 
 This project was born from a passion for **control theory** and **digital signal processing** — two fields that form the backbone of modern engineering, from audio and video to data transmission and sensor systems.  
 Mathematics, to me, is a form of art. WaveScope is my way of blending that art with engineering, offering both **visual** and **auditory** interpretations of mathematical concepts.
 
 ---
 
-## 🛠️ Hardware Components
+## Hardware Components
 
 | Component | Purpose |
 |-----------|---------|
@@ -39,7 +39,7 @@ Mathematics, to me, is a form of art. WaveScope is my way of blending that art w
 
 ---
 
-## 📡 System Workflow
+## System Workflow
 
 1. **Capture**: MAX4466 microphone picks up sound.
 2. **Amplify & Filter**: Analog signal is boosted and high-frequency noise reduced.
