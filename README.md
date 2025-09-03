@@ -51,18 +51,3 @@ Mathematics, to me, is a form of art. WaveScope is my way of blending that art w
 6. **Visualize & Listen**: Real-time plotting and audio playback on the computer.
 
 ---
-
-## 🚀 Getting Started
-
-### 1️⃣ Hardware Setup
-- Connect MAX4466 microphone to STM32 ADC pin.
-- Wire buttons and LEDs as per schematic.
-- Connect STM32 to PC via USB.
-
-### 2️⃣ Firmware Installation
-```bash
-# Clone repository
-git clone https://github.com/genan2003/WaveScope.git
-cd WaveScope
-
-# Flash firmware to STM32 (update with your flashing method)
